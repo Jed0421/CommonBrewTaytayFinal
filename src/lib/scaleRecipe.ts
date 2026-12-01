@@ -16,67 +16,61 @@ const validRows = (rows: RecipeRow[], inventory: InventoryItem[]) => rows.length
   new Set(rows.map(r => r.inventoryItemId)).size === rows.length &&
   rows.every(r => Number.isFinite(r.quantity) && r.quantity > 0 && inventory.some(i => i.id === r.inventoryItemId));
 
-// Only structurally complete, active, two-size drinks can teach suggestions.
-// Recipe content still needs to be verified by the manager.
+// Only valid, paired ingredient amounts teach proportions. Packaging-only,
+// archived, food, and single-size products cannot become ingredient references.
 export function isRecipeReference(product: Product, inventory: InventoryItem[]) {
   const base = product.recipes || [];
   const upsize = product.upsizeRecipes || [];
   if (product.isArchived || product.productType !== 'Drink' || !(Number(product.upsizePrice) > 0) ||
       !validRows(base, inventory) || !validRows(upsize, inventory)) return false;
-  const sizes = recipeSizes(product.categoryName);
-  const baseCups = base.filter(r => isCup(inventory.find(i => i.id === r.inventoryItemId)!));
-  const upCups = upsize.filter(r => isCup(inventory.find(i => i.id === r.inventoryItemId)!));
-  if (baseCups.length !== 1 || upCups.length !== 1) return false;
-  const baseCup = inventory.find(i => i.id === baseCups[0].inventoryItemId)!;
-  const upCup = inventory.find(i => i.id === upCups[0].inventoryItemId)!;
-  if (!hasSize(baseCup, sizes.standard) || !hasSize(upCup, sizes.upsize) || cupStyle(baseCup.name) !== cupStyle(upCup.name)) return false;
-  if (!base.some(r => !isPackaging(inventory.find(i => i.id === r.inventoryItemId)!))) return false;
-  // Do not use recipes with missing ingredients, changed packaging quantities,
-  // or additional upsize-only ingredients as a row-by-row conversion reference.
-  return base.length === upsize.length && base.every(r => {
-    const item = inventory.find(i => i.id === r.inventoryItemId)!;
-    const target = isCup(item) ? upCups[0] : upsize.find(u => u.inventoryItemId === r.inventoryItemId);
-    return Boolean(target && (!isPackaging(item) || target.quantity === r.quantity));
-  });
+  return base.some(r => !isPackaging(inventory.find(i => i.id === r.inventoryItemId)!) &&
+    upsize.some(u => u.inventoryItemId === r.inventoryItemId));
 }
 
 export function suggestUpsizeRecipe(
-  rows: RecipeRow[], inventory: InventoryItem[], references: Product[], categoryName: string
+  rows: RecipeRow[], inventory: InventoryItem[], references: Product[], categoryName: string,
+  preferredProductId?: string
 ): RecipeSuggestion {
   const issues: string[] = [];
   const sizes = recipeSizes(categoryName);
-  const eligible = references.filter(p => p.categoryName === categoryName && isRecipeReference(p, inventory));
+  const fallbackRatio = parseInt(sizes.upsize) / parseInt(sizes.standard);
+  const eligible = references.filter(p => isRecipeReference(p, inventory) && recipeSizes(p.categoryName).standard === sizes.standard);
   const result = rows.map(row => {
     const item = inventory.find(i => i.id === row.inventoryItemId);
-    if (!item) {
-      issues.push('Choose an ingredient for each standard recipe row.');
-      return { ...row, quantity: 0 };
-    }
-    if (isPackaging(item)) {
+    if (item && isPackaging(item)) {
       if (isCup(item)) {
         const matches = hasSize(item, sizes.standard) ? inventory.filter(candidate =>
           isCup(candidate) && hasSize(candidate, sizes.upsize) && cupStyle(candidate.name) === cupStyle(item.name)
         ) : [];
         if (matches.length !== 1) {
-          issues.push(item.name + ': choose the correct ' + sizes.upsize + ' cup manually.');
+          issues.push('No unique ' + sizes.upsize + ' equivalent for ' + item.name + '. Add or select the correct cup.');
           return { inventoryItemId: '', quantity: row.quantity };
         }
         return { inventoryItemId: matches[0].id, quantity: row.quantity };
       }
       return { ...row };
     }
-    // An exact standard quantity is required. Never extrapolate an unverified ratio.
-    const targets = eligible.flatMap(product => {
+    const candidates = eligible.flatMap(product => {
       const base = product.recipes!.find(r => r.inventoryItemId === row.inventoryItemId);
       const up = product.upsizeRecipes!.find(r => r.inventoryItemId === row.inventoryItemId);
-      return base && up && Math.abs(base.quantity - row.quantity) < 0.000001 ? [up.quantity] : [];
+      return base && up ? [{ productId: product.id, categoryName: product.categoryName, base: base.quantity, ratio: up.quantity / base.quantity }] : [];
     });
-    const distinct = [...new Set(targets)];
-    if (distinct.length === 1) return { ...row, quantity: distinct[0] };
-    issues.push(item.name + (distinct.length > 1
-      ? ': saved recipes use different upsize amounts. Choose a reference drink or enter the amount manually.'
-      : ': no matching saved measurement. Enter the upsize amount manually.'));
-    return { ...row, quantity: 0 };
+    // Prefer this drink's saved proportions, then its category, then the same
+    // ingredient in other drinks with the same serving sizes.
+    const own = candidates.filter(c => c.productId === preferredProductId);
+    const category = candidates.filter(c => c.categoryName === categoryName);
+    const pool = own.length ? own : category.length ? category : candidates;
+    let ratio = fallbackRatio;
+    if (pool.length) {
+      const distance = Math.min(...pool.map(c => Math.abs(c.base - row.quantity)));
+      const nearest = pool.filter(c => Math.abs(Math.abs(c.base - row.quantity) - distance) < 0.000001);
+      const counts = new Map<number, number>();
+      for (const candidate of nearest) counts.set(candidate.ratio, (counts.get(candidate.ratio) || 0) + 1);
+      // Resolve different references deterministically without asking for a selection.
+      ratio = [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0];
+    }
+    return { ...row, quantity: Number.isFinite(row.quantity) && row.quantity > 0
+      ? Math.max(0.001, Math.round(row.quantity * ratio * 1000) / 1000) : 0 };
   });
   return { rows: result, issues: [...new Set(issues)] };
 }

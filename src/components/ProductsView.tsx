@@ -3,7 +3,7 @@ import { Search, X, Upload, Image as ImageIcon, Trash2, CheckCircle2, FileImage 
 import { Product, Category, InventoryItem } from '../types';
 import { getCategoryDrinkImage, getProductImage } from '../data/drinkImages';
 import { useRealtimeSync } from '../lib/realtimeSync';
-import { suggestUpsizeRecipe, isRecipeReference, recipeSizes, type RecipeRow } from '../lib/scaleRecipe';
+import { suggestUpsizeRecipe, recipeSizes, type RecipeRow } from '../lib/scaleRecipe';
 
 // Product photos are stored inline in Supabase, and every server start downloads them all.
 // Keep them small: max 480px, WebP (falls back to JPEG, or PNG for transparent PNGs).
@@ -61,7 +61,6 @@ export const ProductsView: React.FC = () => {
   const [upsizePrice, setUpsizePrice] = useState('130');
   const [manualUpsizeRecipeItems, setUpsizeRecipeItems] = useState<{ inventoryItemId: string; quantity: number }[]>([]);
   const [autoUpsizeRecipe, setAutoUpsizeRecipe] = useState(true);
-  const [referenceProductId, setReferenceProductId] = useState('');
   const [recipeSize, setRecipeSize] = useState<'16oz' | '22oz'>('16oz');
   const [recipeItems, setRecipeItems] = useState<{ inventoryItemId: string; quantity: number }[]>([]);
   const categoryName = categories.find(c => c.id === categoryId)?.name || '';
@@ -69,10 +68,8 @@ export const ProductsView: React.FC = () => {
   const referenceProducts = [
     ...recipeReferenceProducts.filter(p => p.id !== editingProduct?.id),
     ...(editingProduct ? [editingProduct] : [])
-  ].map(p => ({ ...p, categoryName: categories.find(c => c.id === p.categoryId)?.name || p.categoryName || '' }))
-    .filter(p => p.categoryName === categoryName && isRecipeReference(p, inventory));
-  const selectedReference = referenceProducts.find(p => p.id === referenceProductId);
-  const suggestion = suggestUpsizeRecipe(recipeItems, inventory, selectedReference ? [selectedReference] : referenceProducts, categoryName);
+  ].map(p => ({ ...p, categoryName: categories.find(c => c.id === p.categoryId)?.name || p.categoryName || '' }));
+  const suggestion = suggestUpsizeRecipe(recipeItems, inventory, referenceProducts, categoryName, editingProduct?.id);
   const upsizeRecipeItems = autoUpsizeRecipe ? suggestion.rows : manualUpsizeRecipeItems;
   const [archiveTarget, setArchiveTarget] = useState<Product | null>(null);
   const [toastMessage, setToastMessage] = useState('');
@@ -186,7 +183,6 @@ export const ProductsView: React.FC = () => {
   const handleOpenCreate = () => {
     setEditingProduct(null);
     setAutoUpsizeRecipe(true);
-    setReferenceProductId('');
     setName('');
     setPrice('110');
     setImageUrl('');
@@ -203,7 +199,6 @@ export const ProductsView: React.FC = () => {
 
   const handleOpenEdit = (p: Product) => {
     setEditingProduct(p);
-    setReferenceProductId(p.id);
     setAutoUpsizeRecipe(!(p.upsizeRecipes?.length));
     setRecipeSize('16oz');
     setName(p.name);
@@ -227,13 +222,8 @@ export const ProductsView: React.FC = () => {
       setUpsizeRecipeItems(rows);
     } else {
       setRecipeItems(rows);
+      setAutoUpsizeRecipe(true);
     }
-  };
-
-  const enableAutomaticRecipe = () => {
-    if (manualUpsizeRecipeItems.length && !window.confirm('Replace the current upsize recipe with suggestions from saved recipes? Measurements without a matching reference will be left blank for you to enter.')) return;
-    setAutoUpsizeRecipe(true);
-    setRecipeSize('22oz');
   };
 
   const handleAddRecipeRow = () => {
@@ -253,6 +243,12 @@ export const ProductsView: React.FC = () => {
       setRecipeSize('22oz');
       return;
     }
+    if (productType === 'Drink' && !oneSizedDrink && autoUpsizeRecipe && suggestion.issues.length) {
+      alert(suggestion.issues.join('\n'));
+      setRecipeSize('22oz');
+      return;
+    }
+
     if ([...recipeItems, ...(productType === 'Drink' && !oneSizedDrink ? upsizeRecipeItems : [])].some(r => !r.inventoryItemId || !Number.isFinite(r.quantity) || r.quantity <= 0)) {
       alert('Choose an ingredient and enter a quantity greater than zero for every recipe row.');
       if (productType === 'Drink' && !oneSizedDrink && upsizeRecipeItems.some(r => !r.inventoryItemId || !Number.isFinite(r.quantity) || r.quantity <= 0)) setRecipeSize('22oz');
@@ -564,7 +560,7 @@ export const ProductsView: React.FC = () => {
                   <select
                     className="form-select"
                     value={categoryId}
-                    onChange={(e) => { setCategoryId(e.target.value); setReferenceProductId(''); }}
+                    onChange={(e) => { setCategoryId(e.target.value); setAutoUpsizeRecipe(true); }}
                   >
                     {categories.map(c => (
                       <option key={c.id} value={c.id}>{c.name}</option>
@@ -829,19 +825,7 @@ export const ProductsView: React.FC = () => {
                       <button key={size} type="button" className={recipeSize === size ? 'btn-primary' : 'btn-outline'} aria-pressed={recipeSize === size} onClick={() => setRecipeSize(size)}>{size === '16oz' ? sizes.standard : sizes.upsize} Recipe</button>
                     ))}
                   </div>
-                  <p style={{ fontSize: '0.8rem', marginTop: '0.5rem', color: 'var(--text-2)' }}>{autoUpsizeRecipe ? 'Upsize amounts come from matching ingredient measurements in saved recipes. Packaging stays the same quantity with the correct larger cup. Review before saving. Editing an upsize row stops automatic updates.' : 'Your saved or customized upsize recipe is protected. Standard recipe changes will not overwrite it.'}</p>
-                  {autoUpsizeRecipe ? <div style={{ marginTop: '0.75rem' }}>
-                    <label className="form-label" htmlFor="recipe-reference">Recipe reference</label>
-                    <select id="recipe-reference" className="form-select" value={selectedReference?.id || ''} onChange={e => setReferenceProductId(e.target.value)}>
-                      <option value="">Matching recipes in this category</option>
-                      {referenceProducts.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-                    </select>
-                    <p style={{ fontSize: '0.8rem', color: 'var(--text-2)', marginTop: '0.4rem' }}>If measurements disagree or have no reference, enter the upsize amount manually. No fixed percentage is applied.</p>
-                    {suggestion.issues.length > 0 && <div role="status" style={{ fontSize: '0.8rem', color: 'var(--red)' }}>
-                      <strong>{sizes.upsize} recipe needs review:</strong>
-                      <ul style={{ paddingLeft: '1.2rem', marginTop: '0.3rem' }}>{suggestion.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>
-                    </div>}
-                  </div> : <button type="button" className="btn-outline btn-sm" onClick={enableAutomaticRecipe}>Generate {sizes.upsize} from {sizes.standard} recipe</button>}
+
                 </div>
               )}
               <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid #e5e7eb' }}>
@@ -852,7 +836,6 @@ export const ProductsView: React.FC = () => {
                   </button>
                 </div>
 
-                {productType === 'Drink' && !oneSizedDrink && recipeSize === '22oz' && activeRecipeItems.some(r => !r.inventoryItemId || !Number.isFinite(r.quantity) || r.quantity <= 0) && <p role="alert" style={{ color: 'var(--red)', fontSize: '0.8rem' }}>Fill in each missing ingredient or upsize quantity before saving.</p>}
                 {activeRecipeItems.map((r, idx) => (
                   <div key={idx} style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem', alignItems: 'center' }}>
                     <select

@@ -29,12 +29,14 @@ assert.deepEqual(suggestUpsizeRecipe(milk.recipes,inventory,[milk],milk.category
 assert.equal(JSON.stringify(milk),snapshot);
 const conflict={...milk,id:'conflict',upsizeRecipes:milk.upsizeRecipes.map(r=>r.inventoryItemId==='syrup'?row('syrup',30):r)};
 let result=suggestUpsizeRecipe(milk.recipes,inventory,[milk,conflict],milk.categoryName);
-assert.equal(result.rows[2].quantity,0);
-assert.match(result.issues[0],/different upsize amounts/);
+assert.equal(result.rows[2].quantity,25);
+assert.equal(suggestUpsizeRecipe(milk.recipes,inventory,[milk,conflict],milk.categoryName,'conflict').rows[2].quantity,30);
+assert.deepEqual(suggestUpsizeRecipe(milk.recipes,inventory,[conflict,milk],milk.categoryName).rows,result.rows);
+assert.deepEqual(result.issues,[]);
 assert.equal(suggestUpsizeRecipe(milk.recipes,inventory,[milk],milk.categoryName).rows[2].quantity,25);
-result=suggestUpsizeRecipe([row('tea',160),row('new',10)],inventory,[milk],milk.categoryName);
-assert.deepEqual(result.rows.map(r=>r.quantity),[0,0]);
-assert.equal(result.issues.length,2);
+result=suggestUpsizeRecipe([row('tea',180),row('new',10)],inventory,[milk],milk.categoryName);
+assert.deepEqual(result.rows.map(r=>r.quantity),[240,13.75]);
+assert.equal(result.issues.length,0);
 const matcha={...milk,id:'matcha',categoryName:'Matcha Series',recipes:[row('matcha',25),row('sugar',1),row('cup16',1)],upsizeRecipes:[row('matcha',32),row('sugar',1.5),row('cup22',1)]};
 assert.equal(suggestUpsizeRecipe([row('sugar',1)],inventory,[milk,matcha],'Matcha Series').rows[0].quantity,1.5);
 assert.equal(suggestUpsizeRecipe([row('sugar',1)],inventory,[milk,matcha],'Milktea Series').rows[0].quantity,2);
@@ -44,15 +46,20 @@ assert.deepEqual(suggestUpsizeRecipe(hot.recipes,inventory,[hot],hot.categoryNam
 for(const bad of [
   {...milk,isArchived:true}, {...milk,productType:'Food'}, {...milk,upsizePrice:null},
   {...milk,recipes:[row('straw',1)],upsizeRecipes:[row('straw',1)]},
-  {...milk,recipes:milk.recipes.filter(r=>r.inventoryItemId!=='cup16')},
-  {...milk,upsizeRecipes:milk.upsizeRecipes.filter(r=>r.inventoryItemId!=='pearls')},
-  {...milk,upsizeRecipes:[...milk.upsizeRecipes,row('new',1)]},
   {...milk,recipes:[...milk.recipes,row('tea',150)]},
   {...milk,recipes:[row('tea',0),row('cup16',1)]}
 ]) assert.equal(isRecipeReference(bad,inventory),false);
-assert.equal(suggestUpsizeRecipe([row('tea',150)],inventory,[{...milk,isArchived:true}],milk.categoryName).rows[0].quantity,0);
+assert.equal(suggestUpsizeRecipe([row('tea',150)],inventory,[{...milk,isArchived:true}],milk.categoryName).rows[0].quantity,206.25);
 const noCup=inventory.filter(i=>i.id!=='cup22');
 assert.equal(suggestUpsizeRecipe([row('cup16',1)],noCup,[milk],milk.categoryName).rows[0].inventoryItemId,'');
 assert.equal(suggestUpsizeRecipe([row('cup16',1)],[...inventory,{...inventory.find(i=>i.id==='cup22'),id:'duplicate'}],[milk],milk.categoryName).rows[0].inventoryItemId,'');
 assert.deepEqual(suggestUpsizeRecipe([],inventory,[milk],milk.categoryName),{rows:[],issues:[]});
-console.log('PASS: exact saved quantities, category isolation, conflicting and unknown measurements, incomplete references excluded, hot/cold cups, packaging, no mutation.');
+const powderInventory=[...inventory,{id:'powder',name:'Cookies & Cream Powder'}];
+const cookies={...milk,id:'cookies',recipes:[...milk.recipes,row('powder',30)],upsizeRecipes:[...milk.upsizeRecipes,row('powder',35)]};
+assert.equal(suggestUpsizeRecipe([row('powder',60)],powderInventory,[milk,cookies],milk.categoryName,'milk').rows[0].quantity,70);
+const withoutCup={...milk,recipes:milk.recipes.filter(r=>r.inventoryItemId!=='cup16'),upsizeRecipes:milk.upsizeRecipes.filter(r=>r.inventoryItemId!=='cup22')};
+assert.ok(isRecipeReference(withoutCup,inventory));
+assert.equal(suggestUpsizeRecipe([row('tea',180)],inventory,[withoutCup],milk.categoryName).rows[0].quantity,240);
+assert.equal(suggestUpsizeRecipe([row('new',12)],inventory,[milk],hot.categoryName).rows[0].quantity,16);
+assert.equal(suggestUpsizeRecipe([row('tea',0)],inventory,[milk],milk.categoryName).rows[0].quantity,0);
+console.log('PASS: automatic proportional amounts, own recipe priority, category rules, deterministic conflicts, new-ingredient fallback, hot/cold cups, packaging, no mutation.');
