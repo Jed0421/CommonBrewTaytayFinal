@@ -3,6 +3,7 @@ import { Search, X, Upload, Image as ImageIcon, Trash2, CheckCircle2, FileImage 
 import { Product, Category, InventoryItem } from '../types';
 import { getCategoryDrinkImage, getProductImage } from '../data/drinkImages';
 import { useRealtimeSync } from '../lib/realtimeSync';
+import { scaleRecipe, type RecipeRow } from '../lib/scaleRecipe';
 
 // Product photos are stored inline in Supabase, and every server start downloads them all.
 // Keep them small: max 480px, WebP (falls back to JPEG, or PNG for transparent PNGs).
@@ -57,9 +58,11 @@ export const ProductsView: React.FC = () => {
   const [productType, setProductType] = useState<'Drink' | 'Food'>('Drink');
   const [oneSizedDrink, setOneSizedDrink] = useState(false);
   const [upsizePrice, setUpsizePrice] = useState('130');
-  const [upsizeRecipeItems, setUpsizeRecipeItems] = useState<{ inventoryItemId: string; quantity: number }[]>([]);
+  const [manualUpsizeRecipeItems, setUpsizeRecipeItems] = useState<{ inventoryItemId: string; quantity: number }[]>([]);
+  const [autoUpsizeRecipe, setAutoUpsizeRecipe] = useState(true);
   const [recipeSize, setRecipeSize] = useState<'16oz' | '22oz'>('16oz');
   const [recipeItems, setRecipeItems] = useState<{ inventoryItemId: string; quantity: number }[]>([]);
+  const upsizeRecipeItems = autoUpsizeRecipe ? scaleRecipe(recipeItems, inventory) : manualUpsizeRecipeItems;
   const [archiveTarget, setArchiveTarget] = useState<Product | null>(null);
   const [toastMessage, setToastMessage] = useState('');
   const hasOptimizedImages = useRef(false);
@@ -170,6 +173,7 @@ export const ProductsView: React.FC = () => {
 
   const handleOpenCreate = () => {
     setEditingProduct(null);
+    setAutoUpsizeRecipe(true);
     setName('');
     setPrice('110');
     setImageUrl('');
@@ -181,13 +185,13 @@ export const ProductsView: React.FC = () => {
     setUpsizeRecipeItems([]);
     setRecipeItems([{ inventoryItemId: inventory[0]?.id || '', quantity: 18 }]);
     setRecipeSize('16oz');
-    setUpsizeRecipeItems([]);
-    setRecipeSize('16oz');
     setShowModal(true);
   };
 
   const handleOpenEdit = (p: Product) => {
     setEditingProduct(p);
+    setAutoUpsizeRecipe(!(p.upsizeRecipes?.length));
+    setRecipeSize('16oz');
     setName(p.name);
     setCategoryId(p.categoryId || categories[0]?.id || '');
     setPrice(p.price.toString());
@@ -203,7 +207,14 @@ export const ProductsView: React.FC = () => {
   };
 
   const activeRecipeItems = productType === 'Drink' && !oneSizedDrink && recipeSize === '22oz' ? upsizeRecipeItems : recipeItems;
-  const setActiveRecipeItems = productType === 'Drink' && !oneSizedDrink && recipeSize === '22oz' ? setUpsizeRecipeItems : setRecipeItems;
+  const setActiveRecipeItems = (rows: RecipeRow[]) => {
+    if (productType === 'Drink' && !oneSizedDrink && recipeSize === '22oz') {
+      setAutoUpsizeRecipe(false);
+      setUpsizeRecipeItems(rows);
+    } else {
+      setRecipeItems(rows);
+    }
+  };
 
   const handleAddRecipeRow = () => {
     if (inventory.length === 0) return;
@@ -797,7 +808,7 @@ export const ProductsView: React.FC = () => {
                       <button key={size} type="button" className={recipeSize === size ? 'btn-primary' : 'btn-outline'} aria-pressed={recipeSize === size} onClick={() => setRecipeSize(size)}>{size} Recipe</button>
                     ))}
                   </div>
-                  <p style={{ fontSize: '0.8rem', marginTop: '0.5rem', color: 'var(--text-2)' }}>Enter the full ingredient quantities for each size. For 22oz, use the larger measurements and the correct 22oz cup; these replace the 16oz recipe, rather than adding to it.</p>
+                  <p style={{ fontSize: '0.8rem', marginTop: '0.5rem', color: 'var(--text-2)' }}>{autoUpsizeRecipe ? 'The 22oz recipe automatically follows your 16oz recipe with 37.5% more ingredients. Packaging quantities stay the same; matching 22oz cups are selected automatically. Review pumps and scoops before saving. Editing any 22oz row stops automatic updates.' : 'Your saved or customized 22oz recipe is protected. Changes to the 16oz recipe will not overwrite it.'}</p>
                 </div>
               )}
               <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid #e5e7eb' }}>
@@ -808,6 +819,7 @@ export const ProductsView: React.FC = () => {
                   </button>
                 </div>
 
+                {productType === 'Drink' && !oneSizedDrink && recipeSize === '22oz' && activeRecipeItems.some(r => !r.inventoryItemId) && <p role="alert" style={{ color: 'var(--red)', fontSize: '0.8rem' }}>Choose the correct 22oz cup or ingredient for each empty row before saving.</p>}
                 {activeRecipeItems.map((r, idx) => (
                   <div key={idx} style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem', alignItems: 'center' }}>
                     <select
@@ -820,6 +832,7 @@ export const ProductsView: React.FC = () => {
                         setActiveRecipeItems(updated);
                       }}
                     >
+                      <option value="" disabled>Choose an ingredient</option>
                       {inventory.map(inv => (
                         <option key={inv.id} value={inv.id}>{inv.name} ({inv.unit})</option>
                       ))}
