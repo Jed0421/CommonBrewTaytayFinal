@@ -3,7 +3,7 @@ import { Search, X, Upload, Image as ImageIcon, Trash2, CheckCircle2, FileImage 
 import { Product, Category, InventoryItem } from '../types';
 import { getCategoryDrinkImage, getProductImage } from '../data/drinkImages';
 import { useRealtimeSync } from '../lib/realtimeSync';
-import { scaleRecipe, type RecipeRow } from '../lib/scaleRecipe';
+import { suggestUpsizeRecipe, isRecipeReference, recipeSizes, type RecipeRow } from '../lib/scaleRecipe';
 
 // Product photos are stored inline in Supabase, and every server start downloads them all.
 // Keep them small: max 480px, WebP (falls back to JPEG, or PNG for transparent PNGs).
@@ -37,6 +37,7 @@ const compressImageDataUrl = (dataUrl: string): Promise<string> =>
 
 export const ProductsView: React.FC = () => {
   const [products, setProducts] = useState<Product[]>([]);
+  const [recipeReferenceProducts, setRecipeReferenceProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [showModal, setShowModal] = useState(false);
@@ -60,9 +61,19 @@ export const ProductsView: React.FC = () => {
   const [upsizePrice, setUpsizePrice] = useState('130');
   const [manualUpsizeRecipeItems, setUpsizeRecipeItems] = useState<{ inventoryItemId: string; quantity: number }[]>([]);
   const [autoUpsizeRecipe, setAutoUpsizeRecipe] = useState(true);
+  const [referenceProductId, setReferenceProductId] = useState('');
   const [recipeSize, setRecipeSize] = useState<'16oz' | '22oz'>('16oz');
   const [recipeItems, setRecipeItems] = useState<{ inventoryItemId: string; quantity: number }[]>([]);
-  const upsizeRecipeItems = autoUpsizeRecipe ? scaleRecipe(recipeItems, inventory) : manualUpsizeRecipeItems;
+  const categoryName = categories.find(c => c.id === categoryId)?.name || '';
+  const sizes = recipeSizes(categoryName);
+  const referenceProducts = [
+    ...recipeReferenceProducts.filter(p => p.id !== editingProduct?.id),
+    ...(editingProduct ? [editingProduct] : [])
+  ].map(p => ({ ...p, categoryName: categories.find(c => c.id === p.categoryId)?.name || p.categoryName || '' }))
+    .filter(p => p.categoryName === categoryName && isRecipeReference(p, inventory));
+  const selectedReference = referenceProducts.find(p => p.id === referenceProductId);
+  const suggestion = suggestUpsizeRecipe(recipeItems, inventory, selectedReference ? [selectedReference] : referenceProducts, categoryName);
+  const upsizeRecipeItems = autoUpsizeRecipe ? suggestion.rows : manualUpsizeRecipeItems;
   const [archiveTarget, setArchiveTarget] = useState<Product | null>(null);
   const [toastMessage, setToastMessage] = useState('');
   const hasOptimizedImages = useRef(false);
@@ -90,12 +101,13 @@ export const ProductsView: React.FC = () => {
 
       if (Array.isArray(prods)) {
         setProducts(prods.filter((p: Product) => p.isAvailable));
+        setRecipeReferenceProducts(prods);
         optimizeOversizedImages(prods);
       }
 
       if (Array.isArray(cats)) {
         setCategories(cats);
-        if (cats.length > 0) setCategoryId(cats[0].id);
+        if (cats.length > 0) setCategoryId(previous => previous || cats[0].id);
       }
       if (Array.isArray(invs)) setInventory(invs);
     } catch (e) {
@@ -174,6 +186,7 @@ export const ProductsView: React.FC = () => {
   const handleOpenCreate = () => {
     setEditingProduct(null);
     setAutoUpsizeRecipe(true);
+    setReferenceProductId('');
     setName('');
     setPrice('110');
     setImageUrl('');
@@ -190,6 +203,7 @@ export const ProductsView: React.FC = () => {
 
   const handleOpenEdit = (p: Product) => {
     setEditingProduct(p);
+    setReferenceProductId(p.id);
     setAutoUpsizeRecipe(!(p.upsizeRecipes?.length));
     setRecipeSize('16oz');
     setName(p.name);
@@ -216,6 +230,12 @@ export const ProductsView: React.FC = () => {
     }
   };
 
+  const enableAutomaticRecipe = () => {
+    if (manualUpsizeRecipeItems.length && !window.confirm('Replace the current upsize recipe with suggestions from saved recipes? Measurements without a matching reference will be left blank for you to enter.')) return;
+    setAutoUpsizeRecipe(true);
+    setRecipeSize('22oz');
+  };
+
   const handleAddRecipeRow = () => {
     if (inventory.length === 0) return;
     setActiveRecipeItems([...activeRecipeItems, { inventoryItemId: inventory[0].id, quantity: 10 }]);
@@ -229,12 +249,13 @@ export const ProductsView: React.FC = () => {
     e.preventDefault();
 
     if (productType === 'Drink' && !oneSizedDrink && Number(upsizePrice) > 0 && upsizeRecipeItems.length === 0) {
-      alert('Add the full 22oz recipe before saving a drink with a 22oz price.');
+      alert('Add the full ' + sizes.upsize + ' recipe before saving a drink with an upsize price.');
       setRecipeSize('22oz');
       return;
     }
     if ([...recipeItems, ...(productType === 'Drink' && !oneSizedDrink ? upsizeRecipeItems : [])].some(r => !r.inventoryItemId || !Number.isFinite(r.quantity) || r.quantity <= 0)) {
       alert('Choose an ingredient and enter a quantity greater than zero for every recipe row.');
+      if (productType === 'Drink' && !oneSizedDrink && upsizeRecipeItems.some(r => !r.inventoryItemId || !Number.isFinite(r.quantity) || r.quantity <= 0)) setRecipeSize('22oz');
       return;
     }
 
@@ -474,7 +495,7 @@ export const ProductsView: React.FC = () => {
                     <p className="product-mgmt-price">₱{product.price.toFixed(2)}</p>
                     {product.upsizePrice && (
                       <p style={{ fontSize: '0.7rem', color: '#22c55e', fontWeight: 700 }}>
-                        22oz: ₱{product.upsizePrice.toFixed(2)}
+                        {recipeSizes(product.categoryName).upsize}: ₱{product.upsizePrice.toFixed(2)}
                       </p>
                     )}
                   </div>
@@ -543,7 +564,7 @@ export const ProductsView: React.FC = () => {
                   <select
                     className="form-select"
                     value={categoryId}
-                    onChange={(e) => setCategoryId(e.target.value)}
+                    onChange={(e) => { setCategoryId(e.target.value); setReferenceProductId(''); }}
                   >
                     {categories.map(c => (
                       <option key={c.id} value={c.id}>{c.name}</option>
@@ -578,7 +599,7 @@ export const ProductsView: React.FC = () => {
 
                 {productType === 'Drink' && !oneSizedDrink && (
                   <div className="form-group">
-                    <label className="form-label">22oz Upsize Price (₱)</label>
+                    <label className="form-label">{sizes.upsize} Upsize Price (₱)</label>
                     <input
                       type="number"
                       className="form-input"
@@ -798,28 +819,40 @@ export const ProductsView: React.FC = () => {
               {productType === 'Drink' && <div style={{ marginTop: '1rem' }}>
                 <button type="button" className={oneSizedDrink ? 'btn-primary' : 'btn-outline'} aria-pressed={oneSizedDrink}
                   onClick={() => { setOneSizedDrink(!oneSizedDrink); setRecipeSize('16oz'); }}>One Sized Drink</button>
-                {oneSizedDrink && <p style={{ fontSize: '0.8rem', color: 'var(--text-2)', marginTop: '0.5rem' }}>One price and one recipe. No 22oz upgrade.</p>}
+                {oneSizedDrink && <p style={{ fontSize: '0.8rem', color: 'var(--text-2)', marginTop: '0.5rem' }}>One price and one recipe. No size upgrade.</p>}
               </div>}
               {/* Recipe builder */}
               {productType === 'Drink' && !oneSizedDrink && (
                 <div style={{ marginTop: '1rem' }}>
                   <div style={{ display: 'flex', gap: '0.5rem' }}>
                     {(['16oz', '22oz'] as const).map(size => (
-                      <button key={size} type="button" className={recipeSize === size ? 'btn-primary' : 'btn-outline'} aria-pressed={recipeSize === size} onClick={() => setRecipeSize(size)}>{size} Recipe</button>
+                      <button key={size} type="button" className={recipeSize === size ? 'btn-primary' : 'btn-outline'} aria-pressed={recipeSize === size} onClick={() => setRecipeSize(size)}>{size === '16oz' ? sizes.standard : sizes.upsize} Recipe</button>
                     ))}
                   </div>
-                  <p style={{ fontSize: '0.8rem', marginTop: '0.5rem', color: 'var(--text-2)' }}>{autoUpsizeRecipe ? 'The 22oz recipe automatically follows your 16oz recipe with 37.5% more ingredients. Packaging quantities stay the same; matching 22oz cups are selected automatically. Review pumps and scoops before saving. Editing any 22oz row stops automatic updates.' : 'Your saved or customized 22oz recipe is protected. Changes to the 16oz recipe will not overwrite it.'}</p>
+                  <p style={{ fontSize: '0.8rem', marginTop: '0.5rem', color: 'var(--text-2)' }}>{autoUpsizeRecipe ? 'Upsize amounts come from matching ingredient measurements in saved recipes. Packaging stays the same quantity with the correct larger cup. Review before saving. Editing an upsize row stops automatic updates.' : 'Your saved or customized upsize recipe is protected. Standard recipe changes will not overwrite it.'}</p>
+                  {autoUpsizeRecipe ? <div style={{ marginTop: '0.75rem' }}>
+                    <label className="form-label" htmlFor="recipe-reference">Recipe reference</label>
+                    <select id="recipe-reference" className="form-select" value={selectedReference?.id || ''} onChange={e => setReferenceProductId(e.target.value)}>
+                      <option value="">Matching recipes in this category</option>
+                      {referenceProducts.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </select>
+                    <p style={{ fontSize: '0.8rem', color: 'var(--text-2)', marginTop: '0.4rem' }}>If measurements disagree or have no reference, enter the upsize amount manually. No fixed percentage is applied.</p>
+                    {suggestion.issues.length > 0 && <div role="status" style={{ fontSize: '0.8rem', color: 'var(--red)' }}>
+                      <strong>{sizes.upsize} recipe needs review:</strong>
+                      <ul style={{ paddingLeft: '1.2rem', marginTop: '0.3rem' }}>{suggestion.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>
+                    </div>}
+                  </div> : <button type="button" className="btn-outline btn-sm" onClick={enableAutomaticRecipe}>Generate {sizes.upsize} from {sizes.standard} recipe</button>}
                 </div>
               )}
               <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid #e5e7eb' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                  <label className="form-label" style={{ margin: 0 }}>{productType === 'Drink' ? (oneSizedDrink ? 'Recipe Ingredients' : recipeSize + ' Recipe Ingredients') : 'Recipe Ingredients Mapping'}</label>
+                  <label className="form-label" style={{ margin: 0 }}>{productType === 'Drink' ? (oneSizedDrink ? 'Recipe Ingredients' : (recipeSize === '16oz' ? sizes.standard : sizes.upsize) + ' Recipe Ingredients') : 'Recipe Ingredients Mapping'}</label>
                   <button type="button" className="btn-outline btn-sm" onClick={handleAddRecipeRow}>
                     + Ingredient
                   </button>
                 </div>
 
-                {productType === 'Drink' && !oneSizedDrink && recipeSize === '22oz' && activeRecipeItems.some(r => !r.inventoryItemId) && <p role="alert" style={{ color: 'var(--red)', fontSize: '0.8rem' }}>Choose the correct 22oz cup or ingredient for each empty row before saving.</p>}
+                {productType === 'Drink' && !oneSizedDrink && recipeSize === '22oz' && activeRecipeItems.some(r => !r.inventoryItemId || !Number.isFinite(r.quantity) || r.quantity <= 0) && <p role="alert" style={{ color: 'var(--red)', fontSize: '0.8rem' }}>Fill in each missing ingredient or upsize quantity before saving.</p>}
                 {activeRecipeItems.map((r, idx) => (
                   <div key={idx} style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem', alignItems: 'center' }}>
                     <select
@@ -842,7 +875,7 @@ export const ProductsView: React.FC = () => {
                       type="number"
                       className="form-input"
                       style={{ width: '90px' }}
-                      value={r.quantity}
+                      value={Number.isFinite(r.quantity) && r.quantity !== 0 ? r.quantity : ''}
                       onChange={(e) => {
                         const updated = activeRecipeItems.map(item => ({ ...item }));
                         updated[idx].quantity = Number(e.target.value);
